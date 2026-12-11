@@ -354,6 +354,8 @@
       completedRecords: {},
       visibleRecords: {},
       cancelledFormRecords: [],
+      syncedCancelledRecordIds: new Set(),
+      cancelRemainingCount: 0,
       selectedUserId: null,
       chatSearch: '',
       chatFilter: 'ALL',
@@ -904,6 +906,28 @@
       }
       return '';
     }
+    function findMatchingActiveBookingInData1(rec) {
+      const rName = normalizePersonName(rec.inputName);
+      const rAct = normalizePersonName(rec.activity);
+      const rItem = normalizePersonName(rec.item);
+      if (!rName || rName === '-') return null;
+      const rPhone = normalizeDigitsPhone(rec.phone2);
+      return state.bookings.find(b => {
+        if ((b.amount || 0) <= 0) return false;
+        const bName = normalizePersonName(b.name);
+        const bAct = normalizePersonName(b.activity);
+        const bItem = normalizePersonName(b.item);
+        if (bName !== rName || bAct !== rAct || bItem !== rItem) return false;
+        const bPhone = normalizeDigitsPhone(b.phone);
+        return rPhone.length < 6 || bPhone.length < 6 || rPhone === bPhone;
+      }) || null;
+    }
+    function needsData1CancelSync(rec) {
+      return !state.syncedCancelledRecordIds.has(rec.recordId) && findMatchingActiveBookingInData1(rec) !== null;
+    }
+    function getPendingData1CancelRecords() {
+      return (state.cancelledFormRecords || []).filter(needsData1CancelSync);
+    }
     function buildConfirmationMessage(r) {
       const phone = normalizePhone(r.phone2);
       return `🐱✨ ยืนยันการจองกิจกรรม\n👤 คุณ${r.inputName}\n🎀 กิจกรรม: ${r.activity}\n🎁 รายการ: ${r.item}\n📱 เบอร์โทร: ${phone}\n🚌 ออกเดินทางเวลา: ${r.travelTime}\n⏰ กรุณามาก่อนเวลาออกเดินทางอย่างน้อย 30 นาทีนะคะ\n📍 จุดขึ้นรถบัส: วิหารคด 1 เสา B2\n\n🐾 หากติดธุระไม่สะดวกไปร่วมกิจกรรม กรุณาแจ้งยกเลิกล่วงหน้าอย่างน้อย 30 นาทีน้า 💕`;
@@ -1040,37 +1064,67 @@
 
     async function handleSyncCancelledToData1() {
       if (state.isCancellingSync) return;
-      const items = state.cancelledFormRecords || [];
-      if (!items.length) { showToast('ไม่พบรายการ "ยกเลิกแล้ว" ใน FormData คอลัมน์ J'); return; }
+      const targets = getPendingData1CancelRecords();
+      if (!targets.length) {
+        const msg = (state.cancelledFormRecords || []).length
+          ? `รายการยกเลิกทั้ง ${state.cancelledFormRecords.length} รายการถูกปรับใน data1 แล้ว ✨`
+          : 'ไม่พบรายการ "ยกเลิกแล้ว" ใน FormData คอลัมน์ J';
+        showToast(msg);
+        return;
+      }
+
       state.isCancellingSync = true;
+      state.cancelRemainingCount = targets.length;
       const bar = document.getElementById('cancelProgressBar');
       bar.classList.remove('hidden');
-      let timerLeft = items.length;
-      bar.textContent = `⏳ กำลังปรับข้อมูลยกเลิก ${items.length} รายการลง data1 (นับถอยหลัง ${timerLeft})...`;
-      const timer = setInterval(() => {
-        if (timerLeft > 1) {
-          timerLeft--;
-          bar.textContent = `⏳ กำลังปรับข้อมูลยกเลิก ${items.length} รายการลง data1 (นับถอยหลัง ${timerLeft})...`;
+      bar.textContent = `⏳ กำลังปรับข้อมูลยกเลิกใน data1... (เหลือ ${state.cancelRemainingCount} รายการ)`;
+      renderChats();
+
+      let data1UpdatedCount = 0;
+      let lastError = '';
+
+      for (const rec of targets) {
+        const matched = findMatchingActiveBookingInData1(rec);
+        const data1Row = matched ? matched.sheetRow : 0;
+        try {
+          const payload = { action: 'cancelSentChat', row: rec.sheetRow, record: recordPayloadObj(rec) };
+          if (data1Row >= 2) payload.data1Row = data1Row;
+          const res = await postToAppsScript(payload);
+          if (res.data1Updated !== false) {
+            data1UpdatedCount++;
+            state.syncedCancelledRecordIds.add(rec.recordId);
+            if (matched) matched.amount = 0;
+          }
+        } catch (e) {
+          lastError = e.message || 'ปรับข้อมูลไม่สำเร็จ';
         }
-      }, 650);
-      try {
-        const res = await postToAppsScript({
-          action: 'cancelSentChatBatch',
-          records: items.map(recordPayloadObj)
-        });
-        clearInterval(timer);
-        bar.textContent = `✅ เสร็จสิ้น: ปรับ ${res.data1UpdatedCount ?? items.length} รายการลง data1 แล้ว`;
-        showToast(res.message || 'ปรับข้อมูลยกเลิกใน data1 เรียบร้อยแล้ว');
-        await refreshAll(true);
-        setTimeout(() => bar.classList.add('hidden'), 2800);
-      } catch (e) {
-        clearInterval(timer);
-        bar.classList.add('hidden');
-        showToast('❌ ' + (e.message || 'ปรับข้อมูลยกเลิกไม่สำเร็จ'));
-      } finally {
-        state.isCancellingSync = false;
+        state.cancelRemainingCount = Math.max(0, state.cancelRemainingCount - 1);
+        bar.textContent = `⏳ กำลังปรับข้อมูลยกเลิกใน data1... (เหลือ ${state.cancelRemainingCount} รายการ)`;
         renderChats();
       }
+
+      state.isCancellingSync = false;
+      state.cancelRemainingCount = 0;
+
+      if (data1UpdatedCount > 0 && !lastError) {
+        bar.textContent = `✅ ปรับข้อมูลยกเลิกใน data1 สำเร็จ ${data1UpdatedCount}/${targets.length} รายการ`;
+        showToast(`ปรับข้อมูลยกเลิกใน data1 สำเร็จ ${data1UpdatedCount}/${targets.length} รายการ ✅`);
+      } else if (data1UpdatedCount > 0) {
+        bar.textContent = `⚠️ ปรับสำเร็จ ${data1UpdatedCount}/${targets.length} รายการ (${lastError})`;
+        showToast(`ปรับสำเร็จ ${data1UpdatedCount}/${targets.length} รายการ (${lastError})`);
+      } else if (lastError) {
+        bar.classList.add('hidden');
+        showToast('❌ ' + lastError);
+      } else {
+        bar.textContent = 'ไม่พบแถวค้างที่ตรงกันใน data1';
+        showToast('เชื่อมต่อสำเร็จ แต่ไม่พบแถวค้างที่ตรงกันใน data1');
+      }
+
+      renderChats();
+      if (data1UpdatedCount > 0) {
+        await refreshAll(true);
+      }
+      setTimeout(() => bar.classList.add('hidden'), 2500);
     }
 
     function renderChats() {
@@ -1087,11 +1141,13 @@
       document.getElementById('bulkCopyBadge').textContent = pendingTotal;
       document.getElementById('bulkCopyBtn').disabled = pendingTotal === 0 || state.isBulkCopying;
 
-      const cancelCount = (state.cancelledFormRecords || []).length;
+      const pendingCancelCount = getPendingData1CancelRecords().length;
+      const cancelDisplayCount = state.isCancellingSync ? state.cancelRemainingCount : pendingCancelCount;
       const cancelBadge = document.getElementById('cancelSyncBadge');
-      cancelBadge.textContent = cancelCount;
-      cancelBadge.classList.toggle('hidden', cancelCount === 0);
-      document.getElementById('cancelSyncBtn').disabled = cancelCount === 0 || state.isCancellingSync;
+      cancelBadge.textContent = cancelDisplayCount;
+      cancelBadge.classList.toggle('hidden', cancelDisplayCount <= 0);
+      document.getElementById('cancelSyncLabel').textContent = state.isCancellingSync ? `⏳ เหลือ ${state.cancelRemainingCount}` : '🚫 ยกเลิก';
+      document.getElementById('cancelSyncBtn').disabled = state.isCancellingSync || pendingCancelCount === 0;
 
       ['ALL', 'PENDING', 'SENT'].forEach(f => {
         const btn = document.getElementById('filter-' + f);
