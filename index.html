@@ -406,27 +406,25 @@
       toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
     }
 
-    function normalizePhone(p) {
-      const clean = String(p || '').trim().replace(/^'+/, '');
-      const d = clean.replace(/\D/g, '');
-      if (d.length === 9 && !d.startsWith('0')) return '0' + d;
-      if (d.length > 0 && clean.split('').every(c => /\d|'/.test(c))) return d;
-      return clean || '-';
-    }
     function normalizeDigitsPhone(p) {
       const d = String(p || '').replace(/^'+/, '').replace(/\D/g, '');
-      return (d.length === 9 && !d.startsWith('0')) ? '0' + d : d;
+      if (!d) return '';
+      const trimmed = d.replace(/^0+/, '');
+      return trimmed ? '0' + trimmed : '0';
+    }
+    function normalizePhone(p) {
+      const clean = String(p || '').trim().replace(/^'+/, '');
+      if (!clean || clean === '-') return '-';
+      const normalized = normalizeDigitsPhone(clean);
+      if (normalized && /^[\d'\-\s]+$/.test(clean)) return normalized;
+      return normalized || clean || '-';
     }
     function normalizePersonName(s) {
       return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
     }
     function formatPhoneForSheet(p) {
-      const clean = String(p || '').trim().replace(/^'+/, '');
-      const d = clean.replace(/\D/g, '');
-      if (!clean || clean === '-') return '';
-      if (clean.startsWith('0')) return "'" + clean;
-      if (d.length === 9) return "'0" + d;
-      return clean;
+      const normalized = normalizeDigitsPhone(p);
+      return normalized ? "'" + normalized : '';
     }
     function randomKey8() {
       const chars = 'abcdef0123456789';
@@ -599,7 +597,7 @@
         const item = valAt(7).trim() || '-';
         const travelTime = valAt(8).trim() || '-';
         const sentStatus = valAt(9);
-        const phone2 = valAt(10).trim() || '-';
+        const phone2 = normalizePhone(valAt(10).trim());
         const idChatOA = valAt(11);
         const rawPic = valAt(12).trim();
         const profileImageUrl = rawPic === '-' ? '' : rawPic;
@@ -939,10 +937,11 @@
       return `https://chat.line.biz/${encodeURIComponent(bot)}/chat/${encodeURIComponent(idChatOA)}`;
     }
     function recordPayloadObj(r) {
+      const cleanPhone = normalizeDigitsPhone(r.phone2) || r.phone2;
       return {
         sheetRow: r.sheetRow, recordId: r.recordId, userId: r.userId, displayName: r.displayName,
         inputName: r.inputName, amount: r.amount, activity: r.activity, item: r.item,
-        travelTime: r.travelTime, sentStatus: r.sentStatus, phone2: r.phone2, idChatOA: r.idChatOA
+        travelTime: r.travelTime, sentStatus: r.sentStatus, phone2: cleanPhone, idChatOA: r.idChatOA
       };
     }
 
